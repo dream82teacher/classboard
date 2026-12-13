@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
 import { Maximize2, Pause, Play, RotateCcw, Star, Timer } from 'lucide-react';
+import SCENE_IMG from '../assets/images/classroom_storybook_scene_1796722814568.jpg';
+import BEAR_IMG from '../assets/images/mascot_bear_friend_1796722814183.jpg';
+import BUNNY_IMG from '../assets/images/mascot_bunny_cheer_1796722814722.jpg';
 import { ClassroomMascotIcon } from './ClassroomMascot';
 import { formatTimerMMSS } from './TimerPopover';
 
@@ -18,10 +21,6 @@ interface ClassroomCompanionPanelProps {
   onResetTimer: () => void;
   onOpenTimer: () => void;
 }
-
-const SCENE_IMG = '/src/assets/images/classroom_storybook_scene_1796722814568.jpg';
-const BEAR_IMG = '/src/assets/images/mascot_bear_friend_1796722814183.jpg';
-const BUNNY_IMG = '/src/assets/images/mascot_bunny_cheer_1796722814722.jpg';
 
 const QUICK_PRESETS = [
   { label: '1분', seconds: 60 },

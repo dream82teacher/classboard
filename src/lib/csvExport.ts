@@ -1,4 +1,4 @@
-import type { DailyArchive, Student } from '../types/classroom';
+import type { AttendanceRecord, AttendanceType, DailyArchive, Student } from '../types/classroom';
 
 function escapeCsv(value: string | number): string {
   const str = String(value);
@@ -7,6 +7,12 @@ function escapeCsv(value: string | number): string {
   }
   return str;
 }
+
+const ATTENDANCE_LABEL: Record<AttendanceType, string> = {
+  EXPERIENCE: '교외체험학습',
+  SICK: '병결석',
+  UNEXCUSED: '미인정 결석',
+};
 
 export function exportArchivesToCsv(
   className: string,
@@ -57,6 +63,48 @@ export function exportArchivesToCsv(
   const today = new Date().toISOString().slice(0, 10);
   link.href = url;
   link.download = `${className}_체크리스트_기록_${today}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function exportAttendanceToCsv(
+  className: string,
+  yearLabel: string,
+  records: AttendanceRecord[],
+  students: Student[]
+): void {
+  const studentMap = new Map(students.map((s) => [s.id, s]));
+
+  const sorted = [...records].sort((a, b) => {
+    const sa = studentMap.get(a.studentId)?.number ?? 999;
+    const sb = studentMap.get(b.studentId)?.number ?? 999;
+    if (sa !== sb) return sa - sb;
+    return a.date.localeCompare(b.date);
+  });
+
+  const headers = ['번호', '이름', '날짜', '출결 구분', '사유/비고'];
+  const rows = sorted.map((rec) => {
+    const stu = studentMap.get(rec.studentId);
+    return [
+      stu?.number ?? '',
+      stu?.name ?? rec.studentId,
+      rec.date,
+      ATTENDANCE_LABEL[rec.type],
+      rec.note || '',
+    ].map(escapeCsv);
+  });
+
+  const csvContent =
+    '\uFEFF' + [headers.map(escapeCsv).join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const today = new Date().toISOString().slice(0, 10);
+  link.href = url;
+  link.download = `${className}_${yearLabel}_출석부_${today}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

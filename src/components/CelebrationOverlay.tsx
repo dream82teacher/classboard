@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import BUNNY_CHEER_IMG from '../assets/images/mascot_bunny_cheer_1796722814722.jpg';
 import { ClassroomMascotIcon } from './ClassroomMascot';
 
 interface CelebrationOverlayProps {
@@ -10,8 +11,6 @@ interface CelebrationOverlayProps {
   totalCount: number;
   onDismiss: () => void;
 }
-
-const BUNNY_CHEER_IMG = '/src/assets/images/mascot_bunny_cheer_1796722814722.jpg';
 
 export const CelebrationOverlay: React.FC<CelebrationOverlayProps> = ({
   visible,

@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -23,7 +24,12 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { ClassroomData, DailyArchive } from '../types/classroom';
+import type {
+  AttendanceRecord,
+  AttendanceType,
+  ClassroomData,
+  DailyArchive,
+} from '../types/classroom';
 
 const app = initializeApp(firebaseConfig);
 
@@ -288,6 +294,93 @@ export async function fetchArchivesFromCloud(uid: string): Promise<DailyArchive[
           raw.studentStatuses && typeof raw.studentStatuses === 'object'
             ? raw.studentStatuses
             : {},
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function makeAttendanceRecordId(date: string, studentId: string): string {
+  return `${date}__${studentId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+export async function saveAttendanceRecordToCloud(
+  uid: string,
+  record: AttendanceRecord
+): Promise<void> {
+  const safeStudentId = record.studentId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(record.date)
+    ? record.date
+    : new Date().toISOString().slice(0, 10);
+  const recordId = makeAttendanceRecordId(safeDate, safeStudentId);
+  const path = `classrooms/${uid}/attendance/${recordId}`;
+
+  try {
+    const ref = doc(db, 'classrooms', uid, 'attendance', recordId);
+    const existing = await getDoc(ref);
+    const validType: AttendanceType =
+      record.type === 'EXPERIENCE' || record.type === 'SICK' || record.type === 'UNEXCUSED'
+        ? record.type
+        : 'SICK';
+
+    const payload = {
+      ownerId: uid,
+      classId: uid,
+      studentId: safeStudentId,
+      date: safeDate,
+      type: validType,
+      note: String(record.note ?? '').trim().slice(0, 120),
+      createdAt: existing.exists()
+        ? existing.data().createdAt ?? serverTimestamp()
+        : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAttendanceRecordFromCloud(
+  uid: string,
+  recordId: string
+): Promise<void> {
+  const safeId = recordId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `classrooms/${uid}/attendance/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'classrooms', uid, 'attendance', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchAttendanceFromCloud(
+  uid: string
+): Promise<AttendanceRecord[]> {
+  const path = `classrooms/${uid}/attendance`;
+  try {
+    const q = query(
+      collection(db, 'classrooms', uid, 'attendance'),
+      where('ownerId', '==', uid),
+      orderBy('date', 'desc'),
+      limit(1000)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const raw = d.data();
+      const rawType = raw.type;
+      const type: AttendanceType =
+        rawType === 'EXPERIENCE' || rawType === 'SICK' || rawType === 'UNEXCUSED'
+          ? rawType
+          : 'SICK';
+      return {
+        id: d.id,
+        studentId: String(raw.studentId ?? ''),
+        date: String(raw.date ?? ''),
+        type,
+        note: String(raw.note ?? ''),
       };
     });
   } catch (error) {

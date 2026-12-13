@@ -53,3 +53,14 @@ export interface DailyArchive {
   excusedCount: number;
   studentStatuses: Record<string, StudentCheckEntry>;
 }
+
+export type AttendanceType = 'EXPERIENCE' | 'SICK' | 'UNEXCUSED';
+
+export interface AttendanceRecord {
+  id: string;
+  studentId: string;
+  date: string; // YYYY-MM-DD
+  type: AttendanceType;
+  note: string;
+}
+

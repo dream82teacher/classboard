@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BarChart3,
+  CalendarDays,
   Check,
   FileSpreadsheet,
   LayoutGrid,
@@ -19,10 +20,12 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { AnalyticsModal } from './components/AnalyticsModal';
+import bearMascotImg from './assets/images/mascot_bear_friend_1796722814183.jpg';
+import { AttendanceBookView } from './components/AttendanceBookView';
 import { CelebrationOverlay } from './components/CelebrationOverlay';
 import { ClassroomCompanionPanel } from './components/ClassroomCompanionPanel';
 import { ClassroomMascotIcon } from './components/ClassroomMascot';
+import { EvaluationView } from './components/EvaluationView';
 import { RosterMatrixView } from './components/RosterMatrixView';
 import { StudentTile } from './components/StudentTile';
 import { TeacherLockModal } from './components/TeacherLockModal';
@@ -43,15 +46,20 @@ import {
 } from './lib/defaultData';
 import {
   auth,
+  deleteAttendanceRecordFromCloud,
   fetchArchivesFromCloud,
+  fetchAttendanceFromCloud,
   fetchClassroomFromCloud,
+  makeAttendanceRecordId,
   saveArchiveToCloud,
+  saveAttendanceRecordToCloud,
   saveClassroomToCloud,
   signInTeacherWithGoogle,
   signOutTeacher,
   testConnection,
 } from './lib/firebase';
 import type {
+  AttendanceRecord,
   ClassroomData,
   DailyArchive,
   PrivacyMode,
@@ -60,6 +68,7 @@ import type {
 
 const STORAGE_KEY_DATA = 'classboard_data_v3';
 const STORAGE_KEY_ARCHIVES = 'classboard_archives_v1';
+const STORAGE_KEY_ATTENDANCE = 'classboard_attendance_v1';
 
 function loadInitialClassroom(): ClassroomData {
   try {
@@ -89,6 +98,19 @@ function loadInitialArchives(initialStudents: ClassroomData['students']): DailyA
   return createSeededSampleArchives(initialStudents);
 }
 
+function loadInitialAttendance(): AttendanceRecord[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_ATTENDANCE);
+    if (raw) {
+      const parsed = JSON.parse(raw) as AttendanceRecord[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // Fallback to empty
+  }
+  return [];
+}
+
 function computeGridDimensions(count: number): { cols: number; rows: number } {
   if (count <= 12) return { cols: 4, rows: 3 };
   if (count <= 16) return { cols: 4, rows: 4 };
@@ -105,9 +127,15 @@ export default function App() {
   const [archives, setArchives] = useState<DailyArchive[]>(() =>
     loadInitialArchives(loadInitialClassroom().students)
   );
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(
+    loadInitialAttendance
+  );
   const [activeTabId, setActiveTabId] = useState<string>(
     () => loadInitialClassroom().tabs[0]?.id ?? 'tab_morning'
   );
+  const [activeSection, setActiveSection] = useState<
+    'checklist' | 'evaluation' | 'attendance'
+  >('checklist');
   const [layoutMode, setLayoutMode] = useState<'matrix' | 'grid'>('matrix');
 
   // Teacher Lock & Modals
@@ -120,7 +148,6 @@ export default function App() {
   const [settingsInitialSection, setSettingsInitialSection] = useState<
     'general' | 'roster' | 'tabs'
   >('general');
-  const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [timerOpen, setTimerOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
@@ -181,6 +208,17 @@ export default function App() {
   }, [archives]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_ATTENDANCE,
+        JSON.stringify(attendanceRecords)
+      );
+    } catch {
+      // Ignore
+    }
+  }, [attendanceRecords]);
+
+  useEffect(() => {
     if (!data.tabs.some((t) => t.id === activeTabId) && data.tabs.length > 0) {
       setActiveTabId(data.tabs[0].id);
     }
@@ -194,10 +232,12 @@ export default function App() {
       if (firebaseUser) {
         setIsSyncing(true);
         try {
-          const [cloudClassroom, cloudArchives] = await Promise.all([
-            fetchClassroomFromCloud(firebaseUser.uid),
-            fetchArchivesFromCloud(firebaseUser.uid),
-          ]);
+          const [cloudClassroom, cloudArchives, cloudAttendance] =
+            await Promise.all([
+              fetchClassroomFromCloud(firebaseUser.uid),
+              fetchArchivesFromCloud(firebaseUser.uid),
+              fetchAttendanceFromCloud(firebaseUser.uid),
+            ]);
           if (cloudClassroom) {
             setData(cloudClassroom);
           } else {
@@ -208,6 +248,16 @@ export default function App() {
               const map = new Map<string, DailyArchive>();
               for (const item of prev) map.set(item.id, item);
               for (const item of cloudArchives) map.set(item.id, item);
+              return Array.from(map.values()).sort((a, b) =>
+                b.date.localeCompare(a.date)
+              );
+            });
+          }
+          if (cloudAttendance.length > 0) {
+            setAttendanceRecords((prev) => {
+              const map = new Map<string, AttendanceRecord>();
+              for (const item of prev) map.set(item.id, item);
+              for (const item of cloudAttendance) map.set(item.id, item);
               return Array.from(map.values()).sort((a, b) =>
                 b.date.localeCompare(a.date)
               );
@@ -512,6 +562,48 @@ export default function App() {
     }));
   };
 
+  const handleSaveAttendanceRecords = (
+    items: Array<Omit<AttendanceRecord, 'id'>>
+  ) => {
+    const built: AttendanceRecord[] = items.map((item) => ({
+      ...item,
+      id: makeAttendanceRecordId(item.date, item.studentId),
+    }));
+
+    setAttendanceRecords((prev) => {
+      const map = new Map<string, AttendanceRecord>();
+      for (const rec of prev) map.set(rec.id, rec);
+      for (const rec of built) map.set(rec.id, rec);
+      return Array.from(map.values()).sort((a, b) =>
+        b.date.localeCompare(a.date)
+      );
+    });
+
+    if (user) {
+      setIsSyncing(true);
+      Promise.all(built.map((rec) => saveAttendanceRecordToCloud(user.uid, rec)))
+        .catch((err) => console.error('Attendance save error:', err))
+        .finally(() => setIsSyncing(false));
+    }
+
+    showToast(
+      built.length > 1
+        ? `${built.length}일치 출결 기록이 저장되었습니다.`
+        : '출결 기록이 저장되었습니다.'
+    );
+  };
+
+  const handleDeleteAttendanceRecord = (recordId: string) => {
+    setAttendanceRecords((prev) => prev.filter((r) => r.id !== recordId));
+    if (user) {
+      setIsSyncing(true);
+      deleteAttendanceRecordFromCloud(user.uid, recordId)
+        .catch((err) => console.error('Attendance delete error:', err))
+        .finally(() => setIsSyncing(false));
+    }
+    showToast('출결 기록이 삭제되었습니다.');
+  };
+
   const requireTeacherUnlock = (action: () => void) => {
     if (teacherUnlocked) {
       action();
@@ -525,6 +617,12 @@ export default function App() {
     requireTeacherUnlock(() => {
       setSettingsInitialSection(sec);
       setSettingsOpen(true);
+    });
+  };
+
+  const openTeacherSection = (section: 'evaluation' | 'attendance') => {
+    requireTeacherUnlock(() => {
+      setActiveSection(section);
     });
   };
 
@@ -640,7 +738,7 @@ export default function App() {
           <div className="w-9 h-9 md:w-10 md:h-10 rounded-2xl border-2 border-amber-200 dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
             {!headerMascotFailed ? (
               <img
-                src="/src/assets/images/mascot_bear_friend_1796722814183.jpg"
+                src={bearMascotImg}
                 alt="연필을 든 귀여운 곰돌이 학급 친구"
                 referrerPolicy="no-referrer"
                 onError={() => setHeaderMascotFailed(true)}
@@ -707,19 +805,23 @@ export default function App() {
           </span>
         </div>
 
-        {/* Zone 2: Checklist Tabs */}
+        {/* Zone 2: Checklist Tabs + 평가 & 출석부 Tabs */}
         <nav
-          aria-label="체크리스트 탭"
+          aria-label="학급 메뉴 탭"
           className="flex items-center gap-1 p-1 rounded-2xl bg-[#FFF4E0] dark:bg-[#131726] border border-[#EFE2CD] dark:border-[#2A324B] overflow-x-auto max-w-full"
         >
           {data.tabs.map((tab) => {
-            const active = tab.id === currentTab.id;
+            const active =
+              activeSection === 'checklist' && tab.id === currentTab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => handleSelectTab(tab.id)}
-                className={`px-3.5 md:px-4 py-1.5 rounded-xl font-display text-sm md:text-base transition-all whitespace-nowrap shrink-0 ${
+                onClick={() => {
+                  setActiveSection('checklist');
+                  handleSelectTab(tab.id);
+                }}
+                className={`px-3 md:px-3.5 py-1.5 rounded-xl font-display text-sm md:text-base transition-all whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-orange-500 text-white shadow-xs'
                     : 'text-amber-900/75 dark:text-slate-300 hover:text-amber-950 dark:hover:text-white'
@@ -739,6 +841,39 @@ export default function App() {
               <Plus className="w-4 h-4" />
             </button>
           )}
+
+          <span
+            aria-hidden="true"
+            className="w-px h-5 bg-amber-200/80 dark:bg-slate-700 mx-0.5 shrink-0"
+          />
+
+          <button
+            type="button"
+            onClick={() => openTeacherSection('evaluation')}
+            className={`inline-flex items-center gap-1 px-3 md:px-3.5 py-1.5 rounded-xl font-display text-sm md:text-base transition-all whitespace-nowrap shrink-0 ${
+              activeSection === 'evaluation' && teacherUnlocked
+                ? 'bg-orange-500 text-white shadow-xs'
+                : 'text-amber-900/75 dark:text-slate-300 hover:text-amber-950 dark:hover:text-white'
+            }`}
+          >
+            {!teacherUnlocked && <Lock className="w-3.5 h-3.5 opacity-65" />}
+            <BarChart3 className="w-4 h-4" />
+            <span>평가</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openTeacherSection('attendance')}
+            className={`inline-flex items-center gap-1 px-3 md:px-3.5 py-1.5 rounded-xl font-display text-sm md:text-base transition-all whitespace-nowrap shrink-0 ${
+              activeSection === 'attendance' && teacherUnlocked
+                ? 'bg-orange-500 text-white shadow-xs'
+                : 'text-amber-900/75 dark:text-slate-300 hover:text-amber-950 dark:hover:text-white'
+            }`}
+          >
+            {!teacherUnlocked && <Lock className="w-3.5 h-3.5 opacity-65" />}
+            <CalendarDays className="w-4 h-4" />
+            <span>출석부</span>
+          </button>
         </nav>
 
         {/* Zone 3: Teacher Lock / Settings */}
@@ -767,6 +902,9 @@ export default function App() {
                   setTeacherUnlocked(false);
                   setEditingNotice(false);
                   setEditingClassName(false);
+                  if (activeSection !== 'checklist') {
+                    setActiveSection('checklist');
+                  }
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#EFE2CD] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs md:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
               >
@@ -793,8 +931,9 @@ export default function App() {
         </div>
       </header>
 
-      {/* 2. Announcement & Live Progress Strip */}
-      <div className="px-4 md:px-5 py-1.5 border-b border-[#EFE2CD] dark:border-[#2A324B] bg-[#FFF8EB]/85 dark:bg-[#161B2E] flex flex-wrap items-center justify-between gap-3 shrink-0">
+      {/* 2. Announcement & Live Progress Strip (Checklist view only) */}
+      {(activeSection === 'checklist' || !teacherUnlocked) && (
+        <div className="px-4 md:px-5 py-1.5 border-b border-[#EFE2CD] dark:border-[#2A324B] bg-[#FFF8EB]/85 dark:bg-[#161B2E] flex flex-wrap items-center justify-between gap-3 shrink-0">
         {/* Left: Notice Banner + Active Timer */}
         <div className="flex items-center gap-3 min-w-0 flex-1">
           <Megaphone
@@ -895,10 +1034,26 @@ export default function App() {
           </div>
         </div>
       </div>
+      )}
 
-      {/* 3. Main Content: Zero-Scroll 1~28 Roster Matrix (default) or Card Grid */}
+      {/* 3. Main Content: Checklist Matrix/Grid, Evaluation, or Annual Attendance Book */}
       <main className="flex-1 min-h-0 p-2 md:p-3 overflow-hidden">
-        {visibleStudents.length === 0 ? (
+        {activeSection === 'evaluation' && teacherUnlocked ? (
+          <EvaluationView
+            className={data.className}
+            archives={archives}
+            students={data.students}
+            tabs={data.tabs}
+          />
+        ) : activeSection === 'attendance' && teacherUnlocked ? (
+          <AttendanceBookView
+            className={data.className}
+            students={data.students}
+            records={attendanceRecords}
+            onSaveRecords={handleSaveAttendanceRecords}
+            onDeleteRecord={handleDeleteAttendanceRecord}
+          />
+        ) : visibleStudents.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-6">
             <div className="w-12 h-12 rounded-2xl bg-emerald-100 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-3">
               <Check className="w-6 h-6" />
@@ -995,9 +1150,12 @@ export default function App() {
           <div className="flex items-center gap-0.5 p-1 rounded-xl bg-[#FFF4E0] dark:bg-[#131726]">
             <button
               type="button"
-              onClick={() => setLayoutMode('matrix')}
+              onClick={() => {
+                setActiveSection('checklist');
+                setLayoutMode('matrix');
+              }}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
-                layoutMode === 'matrix'
+                activeSection === 'checklist' && layoutMode === 'matrix'
                   ? 'bg-white dark:bg-[#232B45] text-orange-600 dark:text-orange-400 shadow-xs'
                   : 'text-amber-900/70 dark:text-slate-400 hover:text-amber-950 dark:hover:text-slate-200'
               }`}
@@ -1007,9 +1165,12 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setLayoutMode('grid')}
+              onClick={() => {
+                setActiveSection('checklist');
+                setLayoutMode('grid');
+              }}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
-                layoutMode === 'grid'
+                activeSection === 'checklist' && layoutMode === 'grid'
                   ? 'bg-white dark:bg-[#232B45] text-orange-600 dark:text-orange-400 shadow-xs'
                   : 'text-amber-900/70 dark:text-slate-400 hover:text-amber-950 dark:hover:text-slate-200'
               }`}
@@ -1061,11 +1222,30 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setAnalyticsOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#EFE2CD] dark:border-slate-700 bg-[#FFFDF9] dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 text-xs font-semibold text-amber-950 dark:text-slate-200 whitespace-nowrap"
+            onClick={() => openTeacherSection('evaluation')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+              activeSection === 'evaluation' && teacherUnlocked
+                ? 'border-orange-400 bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300'
+                : 'border-[#EFE2CD] dark:border-slate-700 bg-[#FFFDF9] dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 text-amber-950 dark:text-slate-200'
+            }`}
           >
+            {!teacherUnlocked && <Lock className="w-3 h-3 opacity-65" />}
             <BarChart3 className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400" />
-            <span>리포트</span>
+            <span>평가</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openTeacherSection('attendance')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+              activeSection === 'attendance' && teacherUnlocked
+                ? 'border-orange-400 bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300'
+                : 'border-[#EFE2CD] dark:border-slate-700 bg-[#FFFDF9] dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 text-amber-950 dark:text-slate-200'
+            }`}
+          >
+            {!teacherUnlocked && <Lock className="w-3 h-3 opacity-65" />}
+            <CalendarDays className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400" />
+            <span>출석부</span>
           </button>
 
           <button
@@ -1195,16 +1375,6 @@ export default function App() {
           setTimerSeconds(timerInitialSeconds);
         }}
         onClose={() => setTimerOpen(false)}
-      />
-
-      {/* Analytics & CSV Export Modal */}
-      <AnalyticsModal
-        open={analyticsOpen}
-        className={data.className}
-        archives={archives}
-        students={data.students}
-        tabs={data.tabs}
-        onClose={() => setAnalyticsOpen(false)}
       />
 
       {/* Reset & Archive Confirmation Modal */}

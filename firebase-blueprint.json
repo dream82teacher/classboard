@@ -166,6 +166,71 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Single-day student attendance record for field trips, sick absences, or unexcused absences.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated teacher UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "description": "Parent classroom document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentId": {
+          "type": "string",
+          "description": "Student ID within the classroom roster.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Attendance date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "type": {
+          "type": "string",
+          "description": "Attendance category (EXPERIENCE = 교외체험학습, SICK = 병결석, UNEXCUSED = 미인정 결석).",
+          "enum": ["EXPERIENCE", "SICK", "UNEXCUSED"]
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional reason or note.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "classId",
+        "studentId",
+        "date",
+        "type",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -180,6 +245,12 @@
         "$ref": "#/entities/DailyArchive"
       },
       "description": "Daily archived checklist snapshots for reporting and CSV export."
+    },
+    "/classrooms/{classId}/attendance/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/AttendanceRecord"
+      },
+      "description": "Per-student full-year attendance records (교외체험학습, 병결석, 미인정 결석)."
     }
   }
 }
