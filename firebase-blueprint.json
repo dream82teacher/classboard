@@ -231,6 +231,80 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AssessmentUnit": {
+      "title": "AssessmentUnit",
+      "description": "Subject and unit assessment with per-student scores and notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated teacher UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "description": "Parent classroom document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subject": {
+          "type": "string",
+          "description": "Subject name (e.g. 국어, 수학, 받아쓰기).",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "unitName": {
+          "type": "string",
+          "description": "Unit or assessment title (e.g. 1단원 단원평가).",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "date": {
+          "type": "string",
+          "description": "Assessment date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "maxScore": {
+          "type": "number",
+          "description": "Maximum possible score for the assessment (1 to 1000)."
+        },
+        "order": {
+          "type": "number",
+          "description": "Display column sort order (0 to 10000)."
+        },
+        "scores": {
+          "type": "object",
+          "description": "Map of studentId to { score, note }."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "classId",
+        "subject",
+        "unitName",
+        "date",
+        "maxScore",
+        "order",
+        "scores",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -251,6 +325,12 @@
         "$ref": "#/entities/AttendanceRecord"
       },
       "description": "Per-student full-year attendance records (교외체험학습, 병결석, 미인정 결석)."
+    },
+    "/classrooms/{classId}/assessments/{unitId}": {
+      "schema": {
+        "$ref": "#/entities/AssessmentUnit"
+      },
+      "description": "Subject and unit assessment scores recorded by the teacher."
     }
   }
 }

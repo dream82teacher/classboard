@@ -64,3 +64,18 @@ export interface AttendanceRecord {
   note: string;
 }
 
+export interface StudentScoreEntry {
+  score: number | null;
+  note?: string;
+}
+
+export interface AssessmentUnit {
+  id: string;
+  subject: string;
+  unitName: string;
+  date: string; // YYYY-MM-DD
+  maxScore: number;
+  order?: number;
+  scores: Record<string, StudentScoreEntry>;
+}
+

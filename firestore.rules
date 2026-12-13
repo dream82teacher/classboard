@@ -105,6 +105,29 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAssessment(data, classId) {
+      return data.keys().hasAll([
+          'ownerId', 'classId', 'subject', 'unitName', 'date', 'maxScore',
+          'order', 'scores', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'classId', 'subject', 'unitName', 'date', 'maxScore',
+          'order', 'scores', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.classId)
+        && data.classId == classId
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 30
+        && data.unitName is string && data.unitName.size() >= 1 && data.unitName.size() <= 50
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 1000
+        && data.order is number && data.order >= 0 && data.order <= 10000
+        && data.scores is map && data.scores.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /classrooms/{classId} {
       allow get: if isVerified()
         && isValidId(classId)
@@ -227,6 +250,51 @@ service cloud.firestore {
           && isValidId(recordId)
           && existing().ownerId == request.auth.uid
           && isParentOwnerForAttendance();
+      }
+
+      match /assessments/{unitId} {
+        function isParentOwnerForAssessments() {
+          return exists(/databases/$(database)/documents/classrooms/$(classId))
+            && get(/databases/$(database)/documents/classrooms/$(classId)).data.ownerId == request.auth.uid;
+        }
+
+        allow get: if isVerified()
+          && isValidId(classId)
+          && isValidId(unitId)
+          && existing().ownerId == request.auth.uid
+          && isParentOwnerForAssessments();
+
+        allow list: if isVerified()
+          && existing().ownerId == request.auth.uid
+          && isParentOwnerForAssessments();
+
+        allow create: if isVerified()
+          && isValidId(classId)
+          && isValidId(unitId)
+          && isValidAssessment(incoming(), classId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isParentOwnerForAssessments();
+
+        allow update: if isVerified()
+          && isValidId(classId)
+          && isValidId(unitId)
+          && isValidAssessment(incoming(), classId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().classId == existing().classId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'subject', 'unitName', 'date', 'maxScore', 'order', 'scores', 'updatedAt'
+          ])
+          && isParentOwnerForAssessments();
+
+        allow delete: if isVerified()
+          && isValidId(classId)
+          && isValidId(unitId)
+          && existing().ownerId == request.auth.uid
+          && isParentOwnerForAssessments();
       }
     }
   }

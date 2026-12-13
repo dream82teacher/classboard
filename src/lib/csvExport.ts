@@ -1,4 +1,10 @@
-import type { AttendanceRecord, AttendanceType, DailyArchive, Student } from '../types/classroom';
+import type {
+  AssessmentUnit,
+  AttendanceRecord,
+  AttendanceType,
+  DailyArchive,
+  Student,
+} from '../types/classroom';
 
 function escapeCsv(value: string | number): string {
   const str = String(value);
@@ -105,6 +111,71 @@ export function exportAttendanceToCsv(
   const today = new Date().toISOString().slice(0, 10);
   link.href = url;
   link.download = `${className}_${yearLabel}_출석부_${today}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function exportAssessmentsToCsv(
+  className: string,
+  subjectLabel: string,
+  units: AssessmentUnit[],
+  students: Student[]
+): void {
+  const sortedUnits = [...units].sort((a, b) => {
+    const oa = a.order ?? Number.MAX_SAFE_INTEGER;
+    const ob = b.order ?? Number.MAX_SAFE_INTEGER;
+    if (oa !== ob) return oa - ob;
+    return a.date.localeCompare(b.date);
+  });
+  const sortedStudents = [...students]
+    .filter((s) => s.isActive)
+    .sort((a, b) => a.number - b.number);
+
+  const headers = [
+    '번호',
+    '이름',
+    ...sortedUnits.map(
+      (u) => `[${u.subject}] ${u.unitName} (${u.date}, ${u.maxScore}점 만점)`
+    ),
+    '응시 단원 수',
+    '평균 점수(100점 환산)',
+  ];
+
+  const rows = sortedStudents.map((stu) => {
+    let pctSum = 0;
+    let scoredCount = 0;
+    const unitCells = sortedUnits.map((u) => {
+      const entry = u.scores[stu.id];
+      if (!entry || entry.score === null || entry.score === undefined) {
+        return '';
+      }
+      scoredCount += 1;
+      pctSum += u.maxScore > 0 ? (entry.score / u.maxScore) * 100 : 0;
+      return entry.note ? `${entry.score} (${entry.note})` : entry.score;
+    });
+
+    const avgPct =
+      scoredCount > 0 ? `${Math.round((pctSum / scoredCount) * 10) / 10}` : '';
+
+    return [stu.number, stu.name, ...unitCells, scoredCount, avgPct].map(
+      escapeCsv
+    );
+  });
+
+  const csvContent =
+    '\uFEFF' +
+    [headers.map(escapeCsv).join(','), ...rows.map((r) => r.join(','))].join(
+      '\r\n'
+    );
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const today = new Date().toISOString().slice(0, 10);
+  link.href = url;
+  link.download = `${className}_${subjectLabel}_평가누적리포트_${today}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

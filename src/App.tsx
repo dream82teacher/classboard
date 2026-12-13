@@ -25,7 +25,7 @@ import { AttendanceBookView } from './components/AttendanceBookView';
 import { CelebrationOverlay } from './components/CelebrationOverlay';
 import { ClassroomCompanionPanel } from './components/ClassroomCompanionPanel';
 import { ClassroomMascotIcon } from './components/ClassroomMascot';
-import { EvaluationView } from './components/EvaluationView';
+import { GradeReportView } from './components/GradeReportView';
 import { RosterMatrixView } from './components/RosterMatrixView';
 import { StudentTile } from './components/StudentTile';
 import { TeacherLockModal } from './components/TeacherLockModal';
@@ -46,12 +46,15 @@ import {
 } from './lib/defaultData';
 import {
   auth,
+  deleteAssessmentUnitFromCloud,
   deleteAttendanceRecordFromCloud,
   fetchArchivesFromCloud,
+  fetchAssessmentsFromCloud,
   fetchAttendanceFromCloud,
   fetchClassroomFromCloud,
   makeAttendanceRecordId,
   saveArchiveToCloud,
+  saveAssessmentUnitToCloud,
   saveAttendanceRecordToCloud,
   saveClassroomToCloud,
   signInTeacherWithGoogle,
@@ -59,6 +62,7 @@ import {
   testConnection,
 } from './lib/firebase';
 import type {
+  AssessmentUnit,
   AttendanceRecord,
   ClassroomData,
   DailyArchive,
@@ -69,6 +73,7 @@ import type {
 const STORAGE_KEY_DATA = 'classboard_data_v3';
 const STORAGE_KEY_ARCHIVES = 'classboard_archives_v1';
 const STORAGE_KEY_ATTENDANCE = 'classboard_attendance_v1';
+const STORAGE_KEY_ASSESSMENTS = 'classboard_assessments_v1';
 
 function loadInitialClassroom(): ClassroomData {
   try {
@@ -111,6 +116,19 @@ function loadInitialAttendance(): AttendanceRecord[] {
   return [];
 }
 
+function loadInitialAssessments(): AssessmentUnit[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_ASSESSMENTS);
+    if (raw) {
+      const parsed = JSON.parse(raw) as AssessmentUnit[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // Fallback to empty
+  }
+  return [];
+}
+
 function computeGridDimensions(count: number): { cols: number; rows: number } {
   if (count <= 12) return { cols: 4, rows: 3 };
   if (count <= 16) return { cols: 4, rows: 4 };
@@ -130,11 +148,14 @@ export default function App() {
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(
     loadInitialAttendance
   );
+  const [assessments, setAssessments] = useState<AssessmentUnit[]>(
+    loadInitialAssessments
+  );
   const [activeTabId, setActiveTabId] = useState<string>(
     () => loadInitialClassroom().tabs[0]?.id ?? 'tab_morning'
   );
   const [activeSection, setActiveSection] = useState<
-    'checklist' | 'evaluation' | 'attendance'
+    'checklist' | 'grade_report' | 'attendance'
   >('checklist');
   const [layoutMode, setLayoutMode] = useState<'matrix' | 'grid'>('matrix');
 
@@ -219,6 +240,17 @@ export default function App() {
   }, [attendanceRecords]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_ASSESSMENTS,
+        JSON.stringify(assessments)
+      );
+    } catch {
+      // Ignore
+    }
+  }, [assessments]);
+
+  useEffect(() => {
     if (!data.tabs.some((t) => t.id === activeTabId) && data.tabs.length > 0) {
       setActiveTabId(data.tabs[0].id);
     }
@@ -232,12 +264,17 @@ export default function App() {
       if (firebaseUser) {
         setIsSyncing(true);
         try {
-          const [cloudClassroom, cloudArchives, cloudAttendance] =
-            await Promise.all([
-              fetchClassroomFromCloud(firebaseUser.uid),
-              fetchArchivesFromCloud(firebaseUser.uid),
-              fetchAttendanceFromCloud(firebaseUser.uid),
-            ]);
+          const [
+            cloudClassroom,
+            cloudArchives,
+            cloudAttendance,
+            cloudAssessments,
+          ] = await Promise.all([
+            fetchClassroomFromCloud(firebaseUser.uid),
+            fetchArchivesFromCloud(firebaseUser.uid),
+            fetchAttendanceFromCloud(firebaseUser.uid),
+            fetchAssessmentsFromCloud(firebaseUser.uid),
+          ]);
           if (cloudClassroom) {
             setData(cloudClassroom);
           } else {
@@ -261,6 +298,19 @@ export default function App() {
               return Array.from(map.values()).sort((a, b) =>
                 b.date.localeCompare(a.date)
               );
+            });
+          }
+          if (cloudAssessments.length > 0) {
+            setAssessments((prev) => {
+              const map = new Map<string, AssessmentUnit>();
+              for (const item of prev) map.set(item.id, item);
+              for (const item of cloudAssessments) map.set(item.id, item);
+              return Array.from(map.values()).sort((a, b) => {
+                const oa = a.order ?? Number.MAX_SAFE_INTEGER;
+                const ob = b.order ?? Number.MAX_SAFE_INTEGER;
+                if (oa !== ob) return oa - ob;
+                return a.date.localeCompare(b.date);
+              });
             });
           }
         } catch (err) {
@@ -604,6 +654,65 @@ export default function App() {
     showToast('출결 기록이 삭제되었습니다.');
   };
 
+  const handleSaveAssessmentUnit = (
+    unit: AssessmentUnit,
+    options?: { silent?: boolean }
+  ) => {
+    setAssessments((prev) => {
+      const map = new Map<string, AssessmentUnit>();
+      for (const item of prev) map.set(item.id, item);
+      map.set(unit.id, unit);
+      return Array.from(map.values()).sort((a, b) => {
+        const oa = a.order ?? Number.MAX_SAFE_INTEGER;
+        const ob = b.order ?? Number.MAX_SAFE_INTEGER;
+        if (oa !== ob) return oa - ob;
+        return a.date.localeCompare(b.date);
+      });
+    });
+
+    if (user) {
+      setIsSyncing(true);
+      saveAssessmentUnitToCloud(user.uid, unit)
+        .catch((err) => console.error('Assessment save error:', err))
+        .finally(() => setIsSyncing(false));
+    }
+
+    if (!options?.silent) {
+      showToast(`"${unit.subject} · ${unit.unitName}" 평가가 저장되었습니다.`);
+    }
+  };
+
+  const handleReorderAssessmentUnits = (updatedUnits: AssessmentUnit[]) => {
+    const prevMap = new Map(assessments.map((u) => [u.id, u]));
+    const changedUnits = updatedUnits.filter(
+      (u) => prevMap.get(u.id)?.order !== u.order
+    );
+
+    setAssessments(updatedUnits);
+
+    if (user && changedUnits.length > 0) {
+      setIsSyncing(true);
+      Promise.all(
+        changedUnits.map((u) => saveAssessmentUnitToCloud(user.uid, u))
+      )
+        .catch((err) => console.error('Assessment reorder error:', err))
+        .finally(() => setIsSyncing(false));
+    }
+
+    showToast('평가 가로항목 순서가 변경되었습니다.');
+  };
+
+  const handleDeleteAssessmentUnit = (unitId: string) => {
+    setAssessments((prev) => prev.filter((u) => u.id !== unitId));
+    if (user) {
+      setIsSyncing(true);
+      deleteAssessmentUnitFromCloud(user.uid, unitId)
+        .catch((err) => console.error('Assessment delete error:', err))
+        .finally(() => setIsSyncing(false));
+    }
+    showToast('평가 기록이 삭제되었습니다.');
+  };
+
   const requireTeacherUnlock = (action: () => void) => {
     if (teacherUnlocked) {
       action();
@@ -620,9 +729,15 @@ export default function App() {
     });
   };
 
-  const openTeacherSection = (section: 'evaluation' | 'attendance') => {
+  const openGradeReport = () => {
     requireTeacherUnlock(() => {
-      setActiveSection(section);
+      setActiveSection('grade_report');
+    });
+  };
+
+  const openAttendanceBook = () => {
+    requireTeacherUnlock(() => {
+      setActiveSection('attendance');
     });
   };
 
@@ -849,21 +964,21 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => openTeacherSection('evaluation')}
+            onClick={openGradeReport}
             className={`inline-flex items-center gap-1 px-3 md:px-3.5 py-1.5 rounded-xl font-display text-sm md:text-base transition-all whitespace-nowrap shrink-0 ${
-              activeSection === 'evaluation' && teacherUnlocked
+              activeSection === 'grade_report' && teacherUnlocked
                 ? 'bg-orange-500 text-white shadow-xs'
                 : 'text-amber-900/75 dark:text-slate-300 hover:text-amber-950 dark:hover:text-white'
             }`}
           >
             {!teacherUnlocked && <Lock className="w-3.5 h-3.5 opacity-65" />}
             <BarChart3 className="w-4 h-4" />
-            <span>평가</span>
+            <span>평가 누적 리포트</span>
           </button>
 
           <button
             type="button"
-            onClick={() => openTeacherSection('attendance')}
+            onClick={openAttendanceBook}
             className={`inline-flex items-center gap-1 px-3 md:px-3.5 py-1.5 rounded-xl font-display text-sm md:text-base transition-all whitespace-nowrap shrink-0 ${
               activeSection === 'attendance' && teacherUnlocked
                 ? 'bg-orange-500 text-white shadow-xs'
@@ -1036,14 +1151,16 @@ export default function App() {
       </div>
       )}
 
-      {/* 3. Main Content: Checklist Matrix/Grid, Evaluation, or Annual Attendance Book */}
+      {/* 3. Main Content: Checklist Matrix/Grid, Grade Report, or Annual Attendance Book */}
       <main className="flex-1 min-h-0 p-2 md:p-3 overflow-hidden">
-        {activeSection === 'evaluation' && teacherUnlocked ? (
-          <EvaluationView
+        {activeSection === 'grade_report' && teacherUnlocked ? (
+          <GradeReportView
             className={data.className}
-            archives={archives}
             students={data.students}
-            tabs={data.tabs}
+            units={assessments}
+            onSaveUnit={handleSaveAssessmentUnit}
+            onReorderUnits={handleReorderAssessmentUnits}
+            onDeleteUnit={handleDeleteAssessmentUnit}
           />
         ) : activeSection === 'attendance' && teacherUnlocked ? (
           <AttendanceBookView
@@ -1222,21 +1339,21 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => openTeacherSection('evaluation')}
+            onClick={openGradeReport}
             className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
-              activeSection === 'evaluation' && teacherUnlocked
+              activeSection === 'grade_report' && teacherUnlocked
                 ? 'border-orange-400 bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300'
                 : 'border-[#EFE2CD] dark:border-slate-700 bg-[#FFFDF9] dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 text-amber-950 dark:text-slate-200'
             }`}
           >
             {!teacherUnlocked && <Lock className="w-3 h-3 opacity-65" />}
             <BarChart3 className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400" />
-            <span>평가</span>
+            <span>평가 누적 리포트</span>
           </button>
 
           <button
             type="button"
-            onClick={() => openTeacherSection('attendance')}
+            onClick={openAttendanceBook}
             className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
               activeSection === 'attendance' && teacherUnlocked
                 ? 'border-orange-400 bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300'

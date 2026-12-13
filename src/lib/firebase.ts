@@ -25,10 +25,12 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
+  AssessmentUnit,
   AttendanceRecord,
   AttendanceType,
   ClassroomData,
   DailyArchive,
+  StudentScoreEntry,
 } from '../types/classroom';
 
 const app = initializeApp(firebaseConfig);
@@ -382,6 +384,141 @@ export async function fetchAttendanceFromCloud(
         type,
         note: String(raw.note ?? ''),
       };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function makeAssessmentUnitId(rawId: string): string {
+  const cleaned = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  return cleaned || `unit_${Date.now()}`;
+}
+
+export async function saveAssessmentUnitToCloud(
+  uid: string,
+  unit: AssessmentUnit
+): Promise<void> {
+  const unitId = makeAssessmentUnitId(unit.id);
+  const path = `classrooms/${uid}/assessments/${unitId}`;
+  try {
+    const ref = doc(db, 'classrooms', uid, 'assessments', unitId);
+    const existing = await getDoc(ref);
+
+    const maxScore = Number.isFinite(unit.maxScore)
+      ? Math.max(1, Math.min(1000, Math.round(unit.maxScore)))
+      : 100;
+    const safeOrder =
+      typeof unit.order === 'number' && Number.isFinite(unit.order)
+        ? Math.max(0, Math.min(10000, Math.round(unit.order)))
+        : 0;
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(unit.date)
+      ? unit.date
+      : new Date().toISOString().slice(0, 10);
+
+    const sanitizedScores: Record<string, StudentScoreEntry> = {};
+    let count = 0;
+    for (const [sid, entry] of Object.entries(unit.scores ?? {})) {
+      if (count >= 60) break;
+      const safeSid = sid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+      if (!safeSid) continue;
+      const validScore =
+        entry &&
+        entry.score !== null &&
+        entry.score !== undefined &&
+        Number.isFinite(Number(entry.score))
+          ? Math.max(0, Math.min(maxScore, Number(entry.score)))
+          : null;
+      const trimmedNote = entry?.note ? String(entry.note).trim().slice(0, 60) : '';
+      if (validScore === null && !trimmedNote) continue;
+      sanitizedScores[safeSid] = {
+        score: validScore,
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+      };
+      count += 1;
+    }
+
+    const payload = {
+      ownerId: uid,
+      classId: uid,
+      subject: unit.subject.trim().slice(0, 30) || '기타',
+      unitName: unit.unitName.trim().slice(0, 50) || '단원평가',
+      date: safeDate,
+      maxScore,
+      order: safeOrder,
+      scores: sanitizedScores,
+      createdAt: existing.exists()
+        ? existing.data().createdAt ?? serverTimestamp()
+        : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAssessmentUnitFromCloud(
+  uid: string,
+  unitId: string
+): Promise<void> {
+  const safeId = makeAssessmentUnitId(unitId);
+  const path = `classrooms/${uid}/assessments/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'classrooms', uid, 'assessments', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchAssessmentsFromCloud(
+  uid: string
+): Promise<AssessmentUnit[]> {
+  const path = `classrooms/${uid}/assessments`;
+  try {
+    const q = query(
+      collection(db, 'classrooms', uid, 'assessments'),
+      where('ownerId', '==', uid),
+      orderBy('date', 'desc'),
+      limit(300)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const raw = d.data();
+      const rawScores =
+        raw.scores && typeof raw.scores === 'object' ? raw.scores : {};
+      const scores: Record<string, StudentScoreEntry> = {};
+      for (const [sid, val] of Object.entries(rawScores as Record<string, unknown>)) {
+        if (!val || typeof val !== 'object') continue;
+        const entry = val as { score?: unknown; note?: unknown };
+        const parsedScore =
+          entry.score === null || entry.score === undefined
+            ? null
+            : Number.isFinite(Number(entry.score))
+              ? Number(entry.score)
+              : null;
+        scores[sid] = {
+          score: parsedScore,
+          ...(typeof entry.note === 'string' && entry.note.trim()
+            ? { note: entry.note.trim() }
+            : {}),
+        };
+      }
+      return {
+        id: d.id,
+        subject: String(raw.subject ?? '기타'),
+        unitName: String(raw.unitName ?? '단원평가'),
+        date: String(raw.date ?? ''),
+        maxScore: Number(raw.maxScore ?? 100),
+        order: typeof raw.order === 'number' ? raw.order : undefined,
+        scores,
+      };
+    }).sort((a, b) => {
+      const oa = a.order ?? Number.MAX_SAFE_INTEGER;
+      const ob = b.order ?? Number.MAX_SAFE_INTEGER;
+      if (oa !== ob) return oa - ob;
+      return a.date.localeCompare(b.date);
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
