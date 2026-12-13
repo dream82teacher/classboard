@@ -1,0 +1,166 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidClassroom(data) {
+      return data.keys().hasAll([
+          'ownerId', 'className', 'pinCode', 'themeMode', 'noticeText',
+          'soundEnabled', 'privacyMode', 'students', 'tabs', 'activeState',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'className', 'pinCode', 'themeMode', 'noticeText',
+          'soundEnabled', 'privacyMode', 'students', 'tabs', 'activeState',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 60
+        && data.pinCode is string && data.pinCode.size() == 4 && data.pinCode.matches('^[0-9]{4}$')
+        && data.themeMode in ['light', 'dark']
+        && data.noticeText is string && data.noticeText.size() <= 200
+        && data.soundEnabled is bool
+        && data.privacyMode in ['all', 'done_only', 'pending_only', 'count_only']
+        && data.students is list && data.students.size() <= 60
+        && (data.students.size() == 0 || data.students[0] is map)
+        && data.tabs is list && data.tabs.size() <= 12
+        && (data.tabs.size() == 0 || data.tabs[0] is map)
+        && data.activeState is map && data.activeState.size() <= 12
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidArchive(data, classId) {
+      return data.keys().hasAll([
+          'ownerId', 'classId', 'date', 'tabId', 'tabTitle', 'itemLabels',
+          'totalTarget', 'doneCount', 'excusedCount', 'studentStatuses',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'classId', 'date', 'tabId', 'tabTitle', 'itemLabels',
+          'totalTarget', 'doneCount', 'excusedCount', 'studentStatuses',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.classId)
+        && data.classId == classId
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidId(data.tabId)
+        && data.tabTitle is string && data.tabTitle.size() >= 1 && data.tabTitle.size() <= 40
+        && data.itemLabels is list && data.itemLabels.size() >= 1 && data.itemLabels.size() <= 20
+        && data.itemLabels[0] is string
+        && data.totalTarget is number && data.totalTarget >= 0 && data.totalTarget <= 60
+        && data.doneCount is number && data.doneCount >= 0 && data.doneCount <= 60
+        && data.excusedCount is number && data.excusedCount >= 0 && data.excusedCount <= 60
+        && data.studentStatuses is map && data.studentStatuses.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /classrooms/{classId} {
+      allow get: if isVerified()
+        && isValidId(classId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerified()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(classId)
+        && classId == request.auth.uid
+        && isValidClassroom(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(classId)
+        && isValidClassroom(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'className', 'pinCode', 'themeMode', 'noticeText',
+          'soundEnabled', 'privacyMode', 'students', 'tabs',
+          'activeState', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified()
+        && isValidId(classId)
+        && existing().ownerId == request.auth.uid;
+
+      match /archives/{archiveId} {
+        function isParentOwner() {
+          return exists(/databases/$(database)/documents/classrooms/$(classId))
+            && get(/databases/$(database)/documents/classrooms/$(classId)).data.ownerId == request.auth.uid;
+        }
+
+        allow get: if isVerified()
+          && isValidId(classId)
+          && isValidId(archiveId)
+          && existing().ownerId == request.auth.uid
+          && isParentOwner();
+
+        allow list: if isVerified()
+          && existing().ownerId == request.auth.uid
+          && isParentOwner();
+
+        allow create: if isVerified()
+          && isValidId(classId)
+          && isValidId(archiveId)
+          && isValidArchive(incoming(), classId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isParentOwner();
+
+        allow update: if isVerified()
+          && isValidId(classId)
+          && isValidId(archiveId)
+          && isValidArchive(incoming(), classId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().classId == existing().classId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'tabId', 'tabTitle', 'itemLabels',
+            'totalTarget', 'doneCount', 'excusedCount', 'studentStatuses',
+            'updatedAt'
+          ])
+          && isParentOwner();
+
+        allow delete: if isVerified()
+          && isValidId(classId)
+          && isValidId(archiveId)
+          && existing().ownerId == request.auth.uid
+          && isParentOwner();
+      }
+    }
+  }
+}

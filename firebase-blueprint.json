@@ -1,0 +1,185 @@
+{
+  "entities": {
+    "Classroom": {
+      "title": "Classroom",
+      "description": "Single-classroom whiteboard configuration, roster, checklist tabs, and live board state.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated teacher UID who owns this classroom.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "className": {
+          "type": "string",
+          "description": "Display name of the class (e.g., 3학년 2반).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "pinCode": {
+          "type": "string",
+          "description": "4-digit PIN used for teacher lock mode.",
+          "minLength": 4,
+          "maxLength": 4,
+          "pattern": "^[0-9]{4}$"
+        },
+        "themeMode": {
+          "type": "string",
+          "description": "Preferred visual theme for classroom lighting.",
+          "enum": ["light", "dark"]
+        },
+        "noticeText": {
+          "type": "string",
+          "description": "Classroom announcement banner text.",
+          "maxLength": 200
+        },
+        "soundEnabled": {
+          "type": "boolean",
+          "description": "Whether touch feedback and celebration chimes are enabled."
+        },
+        "privacyMode": {
+          "type": "string",
+          "description": "Student visibility mode on the whiteboard.",
+          "enum": ["all", "done_only", "pending_only", "count_only"]
+        },
+        "students": {
+          "type": "array",
+          "description": "Ordered student roster (up to 60 students)."
+        },
+        "tabs": {
+          "type": "array",
+          "description": "Configured checklist tabs (up to 12 tabs)."
+        },
+        "activeState": {
+          "type": "object",
+          "description": "Live check status map keyed by tabId and studentId."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "className",
+        "pinCode",
+        "themeMode",
+        "noticeText",
+        "soundEnabled",
+        "privacyMode",
+        "students",
+        "tabs",
+        "activeState",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyArchive": {
+      "title": "DailyArchive",
+      "description": "Archived daily checklist snapshot for a specific date and tab.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated teacher UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "description": "Parent classroom document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Archive date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "tabId": {
+          "type": "string",
+          "description": "Checklist tab ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tabTitle": {
+          "type": "string",
+          "description": "Snapshot title of the checklist tab.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "itemLabels": {
+          "type": "array",
+          "description": "Snapshot horizontal checklist item labels (1 to 20 items)."
+        },
+        "totalTarget": {
+          "type": "number",
+          "description": "Total active non-excused students for completion rate denominator."
+        },
+        "doneCount": {
+          "type": "number",
+          "description": "Number of students who completed the checklist."
+        },
+        "excusedCount": {
+          "type": "number",
+          "description": "Number of excused/absent students."
+        },
+        "studentStatuses": {
+          "type": "object",
+          "description": "Snapshot map of studentId to status record."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "classId",
+        "date",
+        "tabId",
+        "tabTitle",
+        "itemLabels",
+        "totalTarget",
+        "doneCount",
+        "excusedCount",
+        "studentStatuses",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/classrooms/{classId}": {
+      "schema": {
+        "$ref": "#/entities/Classroom"
+      },
+      "description": "Teacher-owned classroom configuration, roster, tabs, and live checklist board."
+    },
+    "/classrooms/{classId}/archives/{archiveId}": {
+      "schema": {
+        "$ref": "#/entities/DailyArchive"
+      },
+      "description": "Daily archived checklist snapshots for reporting and CSV export."
+    }
+  }
+}

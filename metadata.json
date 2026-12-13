@@ -1,0 +1,6 @@
+{
+  "name": "클래스보드 — 전자칠판 학급 체크리스트",
+  "description": "65~86인치 전자칠판에 최적화된 터치형 학급 루틴·과제·1인 1역 체크리스트 웹 앱",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
