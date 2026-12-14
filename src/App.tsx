@@ -54,6 +54,7 @@ import {
   fetchAttendanceFromCloud,
   fetchClassroomFromCloud,
   getFriendlyAuthErrorMessage,
+  getFriendlyFirestoreErrorMessage,
   makeAttendanceRecordId,
   saveArchiveToCloud,
   saveAssessmentUnitToCloud,
@@ -835,10 +836,10 @@ export default function App() {
     if (user) {
       setIsSyncing(true);
       try {
-        await Promise.all([
-          saveClassroomToCloud(user.uid, data),
-          ...newArchives.map((a) => saveArchiveToCloud(user.uid, a)),
-        ]);
+        await saveClassroomToCloud(user.uid, data);
+        await Promise.all(
+          newArchives.map((a) => saveArchiveToCloud(user.uid, a))
+        );
         showToast('현재 기록이 기기와 클라우드에 모두 저장되었습니다.');
       } catch (err) {
         console.error('Manual cloud save failed:', err);
@@ -872,27 +873,30 @@ export default function App() {
     );
   };
 
-  const handleForceCloudUpload = async () => {
-    if (!user) return;
+  const handleForceCloudUpload = async (): Promise<string | null> => {
+    if (!user) return 'Google 계정 연결이 필요합니다.';
     setIsSyncing(true);
     try {
+      await saveClassroomToCloud(user.uid, data);
       await Promise.all([
-        saveClassroomToCloud(user.uid, data),
         ...archives.map((a) => saveArchiveToCloud(user.uid, a)),
         ...attendanceRecords.map((r) => saveAttendanceRecordToCloud(user.uid, r)),
         ...assessments.map((u) => saveAssessmentUnitToCloud(user.uid, u)),
       ]);
       showToast('현재 기기의 모든 학급·출석부·평가 자료를 클라우드에 올렸습니다.');
+      return null;
     } catch (err) {
       console.error('Force cloud upload error:', err);
-      showToast('클라우드 업로드 중 오류가 발생했습니다.');
+      const msg = getFriendlyFirestoreErrorMessage(err);
+      showToast(msg);
+      return msg;
     } finally {
       setIsSyncing(false);
     }
   };
 
-  const handleForceCloudDownload = async () => {
-    if (!user) return;
+  const handleForceCloudDownload = async (): Promise<string | null> => {
+    if (!user) return 'Google 계정 연결이 필요합니다.';
     setIsSyncing(true);
     try {
       const [
@@ -911,9 +915,12 @@ export default function App() {
       setAttendanceRecords(cloudAttendance);
       setAssessments(cloudAssessments);
       showToast('클라우드에 저장된 최신 자료를 불러왔습니다.');
+      return null;
     } catch (err) {
       console.error('Force cloud download error:', err);
-      showToast('클라우드에서 자료를 불러오지 못했습니다.');
+      const msg = getFriendlyFirestoreErrorMessage(err);
+      showToast(msg);
+      return msg;
     } finally {
       setIsSyncing(false);
     }
@@ -969,8 +976,8 @@ export default function App() {
       if (user) {
         setIsSyncing(true);
         try {
+          await saveClassroomToCloud(user.uid, parsed.data);
           await Promise.all([
-            saveClassroomToCloud(user.uid, parsed.data),
             ...(Array.isArray(parsed.archives)
               ? parsed.archives.map((a) => saveArchiveToCloud(user.uid, a))
               : []),

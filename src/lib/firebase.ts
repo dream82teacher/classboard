@@ -21,6 +21,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -100,6 +101,26 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function isNotFoundFirestoreError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+  return code === 'not-found' || code === 'firestore/not-found';
+}
+
+export function getFriendlyFirestoreErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (raw.includes('permission-denied') || raw.includes('PERMISSION_DENIED')) {
+    return '클라우드 저장 권한 확인에 실패했습니다. Google 연결 해제 후 다시 로그인해 시도해 주세요.';
+  }
+  if (raw.includes('Quota exceeded') || raw.includes('resource-exhausted')) {
+    return '오늘 클라우드 무료 사용량을 초과했습니다. 내일 다시 시도하거나 백업 파일(.json)로 저장해 주세요.';
+  }
+  if (raw.includes('unavailable') || raw.includes('the client is offline')) {
+    return '인터넷 연결 상태를 확인한 뒤 다시 시도해 주세요.';
+  }
+  return '클라우드 동기화 중 오류가 발생했습니다. 백업 파일(.json)로 안전하게 저장해 두실 수 있습니다.';
+}
+
 export async function testConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -154,46 +175,94 @@ export async function signOutTeacher(): Promise<void> {
   await signOut(auth);
 }
 
-function sanitizeClassroomPayload(uid: string, data: ClassroomData) {
-  const students = data.students.slice(0, 60).map((s) => ({
-    id: String(s.id).slice(0, 64),
-    number: Math.max(1, Math.min(999, Math.floor(s.number))),
-    name: String(s.name).trim().slice(0, 30),
-    isActive: Boolean(s.isActive),
-  }));
+function sanitizeId(raw: unknown, fallback: string, maxLen = 64): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, maxLen);
+  return cleaned || fallback;
+}
 
-  const tabs = data.tabs.slice(0, 12).map((t) => ({
-    id: String(t.id).slice(0, 64),
-    title: String(t.title).trim().slice(0, 40),
-    items: t.items.slice(0, 20).map((item) => String(item).trim().slice(0, 30)),
-    resetCycle: t.resetCycle,
-  }));
+function sanitizeClassroomPayload(uid: string, data: ClassroomData) {
+  const students = (Array.isArray(data.students) ? data.students : [])
+    .slice(0, 60)
+    .map((s, idx) => {
+      const num = Number(s?.number);
+      return {
+        id: sanitizeId(s?.id, `stu_${idx + 1}`, 64),
+        number: Number.isFinite(num)
+          ? Math.max(1, Math.min(999, Math.floor(num)))
+          : idx + 1,
+        name: String(s?.name ?? '').trim().slice(0, 30) || `학생 ${idx + 1}`,
+        isActive: Boolean(s?.isActive ?? true),
+      };
+    });
+
+  const tabs = (Array.isArray(data.tabs) ? data.tabs : [])
+    .slice(0, 12)
+    .map((t, idx) => {
+      const items = (Array.isArray(t?.items) ? t.items : [])
+        .slice(0, 20)
+        .map((item) => String(item ?? '').trim().slice(0, 30) || '항목');
+      return {
+        id: sanitizeId(t?.id, `tab_${idx + 1}`, 64),
+        title: String(t?.title ?? '').trim().slice(0, 40) || `탭 ${idx + 1}`,
+        items: items.length > 0 ? items : ['완료'],
+        resetCycle:
+          t?.resetCycle === 'weekly' || t?.resetCycle === 'manual'
+            ? t.resetCycle
+            : 'daily',
+      };
+    });
 
   const activeState: Record<string, Record<string, unknown>> = {};
+  const rawActiveState =
+    data.activeState && typeof data.activeState === 'object' ? data.activeState : {};
   for (const tab of tabs) {
-    const tabMap = data.activeState[tab.id] ?? {};
+    const tabMap = rawActiveState[tab.id] ?? {};
     const sanitizedTabMap: Record<string, unknown> = {};
     let count = 0;
     for (const [studentId, entry] of Object.entries(tabMap)) {
       if (count >= 60) break;
-      sanitizedTabMap[studentId] = {
-        status: entry.status,
-        itemChecks: entry.itemChecks.slice(0, 20).map(Boolean),
-        ...(entry.checkedAt ? { checkedAt: entry.checkedAt.slice(0, 40) } : {}),
+      const safeSid = sanitizeId(studentId, '', 64);
+      if (!safeSid || !entry || typeof entry !== 'object') continue;
+      const status =
+        entry.status === 'DONE' || entry.status === 'EXCUSED'
+          ? entry.status
+          : 'PENDING';
+      const checks = Array.isArray(entry.itemChecks)
+        ? entry.itemChecks.slice(0, 20).map(Boolean)
+        : [];
+      const checkedAt =
+        typeof entry.checkedAt === 'string' && entry.checkedAt.trim()
+          ? entry.checkedAt.trim().slice(0, 40)
+          : '';
+      sanitizedTabMap[safeSid] = {
+        status,
+        itemChecks: checks,
+        ...(checkedAt ? { checkedAt } : {}),
       };
       count += 1;
     }
     activeState[tab.id] = sanitizedTabMap;
   }
 
+  const validPrivacy =
+    data.privacyMode === 'done_only' ||
+    data.privacyMode === 'pending_only' ||
+    data.privacyMode === 'count_only'
+      ? data.privacyMode
+      : 'all';
+
   return {
     ownerId: uid,
-    className: data.className.trim().slice(0, 60) || '우리 반',
-    pinCode: /^[0-9]{4}$/.test(data.pinCode) ? data.pinCode : '0000',
+    className: String(data.className ?? '').trim().slice(0, 60) || '우리 반',
+    pinCode: /^[0-9]{4}$/.test(String(data.pinCode ?? ''))
+      ? String(data.pinCode)
+      : '0000',
     themeMode: data.themeMode === 'dark' ? 'dark' : 'light',
-    noticeText: data.noticeText.slice(0, 200),
+    noticeText: String(data.noticeText ?? '').slice(0, 200),
     soundEnabled: Boolean(data.soundEnabled),
-    privacyMode: data.privacyMode,
+    privacyMode: validPrivacy,
     students,
     tabs,
     activeState,
@@ -234,25 +303,26 @@ export async function saveClassroomToCloud(
   try {
     const ref = doc(db, 'classrooms', uid);
     const existing = await getDoc(ref);
-    const payload = sanitizeClassroomPayload(uid, data);
+    const { ownerId, ...updatableFields } = sanitizeClassroomPayload(uid, data);
 
     if (existing.exists()) {
-      await setDoc(
-        ref,
-        {
-          ...payload,
-          createdAt: existing.data().createdAt ?? serverTimestamp(),
+      try {
+        await updateDoc(ref, {
+          ...updatableFields,
           updatedAt: serverTimestamp(),
-        },
-        { merge: false }
-      );
-    } else {
-      await setDoc(ref, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        });
+        return;
+      } catch (updateErr) {
+        if (!isNotFoundFirestoreError(updateErr)) throw updateErr;
+      }
     }
+
+    await setDoc(ref, {
+      ownerId,
+      ...updatableFields,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -262,7 +332,11 @@ export async function saveArchiveToCloud(
   uid: string,
   archive: DailyArchive
 ): Promise<void> {
-  const archiveId = `${archive.date}__${archive.tabId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(archive.date ?? ''))
+    ? String(archive.date)
+    : new Date().toISOString().slice(0, 10);
+  const safeTabId = sanitizeId(archive.tabId, 'tab_morning', 64);
+  const archiveId = sanitizeId(`${safeDate}__${safeTabId}`, 'archive', 128);
   const path = `classrooms/${uid}/archives/${archiveId}`;
   try {
     const ref = doc(db, 'classrooms', uid, 'archives', archiveId);
@@ -270,34 +344,67 @@ export async function saveArchiveToCloud(
 
     const sanitizedStatuses: Record<string, unknown> = {};
     let count = 0;
-    for (const [sid, entry] of Object.entries(archive.studentStatuses)) {
+    for (const [sid, entry] of Object.entries(archive.studentStatuses ?? {})) {
       if (count >= 60) break;
-      sanitizedStatuses[sid] = {
-        status: entry.status,
-        itemChecks: entry.itemChecks.slice(0, 20).map(Boolean),
-        ...(entry.checkedAt ? { checkedAt: entry.checkedAt.slice(0, 40) } : {}),
+      const safeSid = sanitizeId(sid, '', 64);
+      if (!safeSid || !entry || typeof entry !== 'object') continue;
+      const status =
+        entry.status === 'DONE' || entry.status === 'EXCUSED'
+          ? entry.status
+          : 'PENDING';
+      const checks = Array.isArray(entry.itemChecks)
+        ? entry.itemChecks.slice(0, 20).map(Boolean)
+        : [];
+      const checkedAt =
+        typeof entry.checkedAt === 'string' && entry.checkedAt.trim()
+          ? entry.checkedAt.trim().slice(0, 40)
+          : '';
+      sanitizedStatuses[safeSid] = {
+        status,
+        itemChecks: checks,
+        ...(checkedAt ? { checkedAt } : {}),
       };
       count += 1;
     }
 
-    const payload = {
-      ownerId: uid,
-      classId: uid,
-      date: archive.date.slice(0, 10),
-      tabId: archive.tabId.slice(0, 64),
-      tabTitle: archive.tabTitle.trim().slice(0, 40) || '체크리스트',
-      itemLabels: archive.itemLabels.slice(0, 20).map((l) => String(l).trim().slice(0, 30)),
-      totalTarget: Math.max(0, Math.min(60, archive.totalTarget)),
-      doneCount: Math.max(0, Math.min(60, archive.doneCount)),
-      excusedCount: Math.max(0, Math.min(60, archive.excusedCount)),
+    const sanitizedLabels = (Array.isArray(archive.itemLabels) ? archive.itemLabels : [])
+      .slice(0, 20)
+      .map((l) => String(l ?? '').trim().slice(0, 30))
+      .filter((l) => l.length > 0);
+    const itemLabels = sanitizedLabels.length > 0 ? sanitizedLabels : ['완료'];
+
+    const clampCount = (val: unknown) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.max(0, Math.min(60, Math.round(n))) : 0;
+    };
+
+    const updatableFields = {
+      date: safeDate,
+      tabId: safeTabId,
+      tabTitle: String(archive.tabTitle ?? '').trim().slice(0, 40) || '체크리스트',
+      itemLabels,
+      totalTarget: clampCount(archive.totalTarget),
+      doneCount: clampCount(archive.doneCount),
+      excusedCount: clampCount(archive.excusedCount),
       studentStatuses: sanitizedStatuses,
-      createdAt: existing.exists()
-        ? existing.data().createdAt ?? serverTimestamp()
-        : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
-    await setDoc(ref, payload);
+    if (existing.exists()) {
+      try {
+        await updateDoc(ref, updatableFields);
+        return;
+      } catch (updateErr) {
+        if (!isNotFoundFirestoreError(updateErr)) throw updateErr;
+      }
+    }
+
+    await setDoc(ref, {
+      ownerId: uid,
+      classId: uid,
+      ...updatableFields,
+      createdAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -343,9 +450,9 @@ export async function saveAttendanceRecordToCloud(
   uid: string,
   record: AttendanceRecord
 ): Promise<void> {
-  const safeStudentId = record.studentId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(record.date)
-    ? record.date
+  const safeStudentId = sanitizeId(record.studentId, 'student', 64);
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(record.date ?? ''))
+    ? String(record.date)
     : new Date().toISOString().slice(0, 10);
   const recordId = makeAttendanceRecordId(safeDate, safeStudentId);
   const path = `classrooms/${uid}/attendance/${recordId}`;
@@ -358,20 +465,29 @@ export async function saveAttendanceRecordToCloud(
         ? record.type
         : 'SICK';
 
-    const payload = {
-      ownerId: uid,
-      classId: uid,
+    const updatableFields = {
       studentId: safeStudentId,
       date: safeDate,
       type: validType,
       note: String(record.note ?? '').trim().slice(0, 120),
-      createdAt: existing.exists()
-        ? existing.data().createdAt ?? serverTimestamp()
-        : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
-    await setDoc(ref, payload);
+    if (existing.exists()) {
+      try {
+        await updateDoc(ref, updatableFields);
+        return;
+      } catch (updateErr) {
+        if (!isNotFoundFirestoreError(updateErr)) throw updateErr;
+      }
+    }
+
+    await setDoc(ref, {
+      ownerId: uid,
+      classId: uid,
+      ...updatableFields,
+      createdAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -431,21 +547,21 @@ export async function saveAssessmentUnitToCloud(
   uid: string,
   unit: AssessmentUnit
 ): Promise<void> {
-  const unitId = makeAssessmentUnitId(unit.id);
+  const unitId = makeAssessmentUnitId(String(unit.id ?? ''));
   const path = `classrooms/${uid}/assessments/${unitId}`;
   try {
     const ref = doc(db, 'classrooms', uid, 'assessments', unitId);
     const existing = await getDoc(ref);
 
-    const maxScore = Number.isFinite(unit.maxScore)
-      ? Math.max(1, Math.min(1000, Math.round(unit.maxScore)))
+    const maxScore = Number.isFinite(Number(unit.maxScore))
+      ? Math.max(1, Math.min(1000, Math.round(Number(unit.maxScore))))
       : 100;
     const safeOrder =
       typeof unit.order === 'number' && Number.isFinite(unit.order)
         ? Math.max(0, Math.min(10000, Math.round(unit.order)))
         : 0;
-    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(unit.date)
-      ? unit.date
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(unit.date ?? ''))
+      ? String(unit.date)
       : new Date().toISOString().slice(0, 10);
 
     const sanitizedScores: Record<string, StudentScoreEntry> = {};
@@ -470,22 +586,31 @@ export async function saveAssessmentUnitToCloud(
       count += 1;
     }
 
-    const payload = {
-      ownerId: uid,
-      classId: uid,
-      subject: unit.subject.trim().slice(0, 30) || '기타',
-      unitName: unit.unitName.trim().slice(0, 50) || '단원평가',
+    const updatableFields = {
+      subject: String(unit.subject ?? '').trim().slice(0, 30) || '기타',
+      unitName: String(unit.unitName ?? '').trim().slice(0, 50) || '단원평가',
       date: safeDate,
       maxScore,
       order: safeOrder,
       scores: sanitizedScores,
-      createdAt: existing.exists()
-        ? existing.data().createdAt ?? serverTimestamp()
-        : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
-    await setDoc(ref, payload);
+    if (existing.exists()) {
+      try {
+        await updateDoc(ref, updatableFields);
+        return;
+      } catch (updateErr) {
+        if (!isNotFoundFirestoreError(updateErr)) throw updateErr;
+      }
+    }
+
+    await setDoc(ref, {
+      ownerId: uid,
+      classId: uid,
+      ...updatableFields,
+      createdAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

@@ -35,8 +35,8 @@ interface TeacherSettingsModalProps {
   onUpdateData: (updater: (prev: ClassroomData) => ClassroomData) => void;
   onGoogleSignIn: () => Promise<string | null>;
   onGoogleSignOut: () => Promise<void>;
-  onForceCloudUpload: () => Promise<void>;
-  onForceCloudDownload: () => Promise<void>;
+  onForceCloudUpload: () => Promise<string | null>;
+  onForceCloudDownload: () => Promise<string | null>;
   onExportBackupJson: () => void;
   onImportBackupJson: (file: File) => Promise<string | null>;
   onClose: () => void;
@@ -79,6 +79,7 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
   const [savedMsg, setSavedMsg] = useState('');
   const [authConnecting, setAuthConnecting] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [syncError, setSyncError] = useState('');
 
   // Excel & Bulk Roster states
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -516,7 +517,12 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
                       <button
                         type="button"
                         disabled={isSyncing}
-                        onClick={() => onForceCloudUpload()}
+                        onClick={async () => {
+                          setSyncError('');
+                          const err = await onForceCloudUpload();
+                          if (err) setSyncError(err);
+                          else flashMsg('클라우드에 안전하게 올렸습니다.');
+                        }}
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition-colors"
                       >
                         <Upload className="w-3.5 h-3.5" />
@@ -525,13 +531,24 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
                       <button
                         type="button"
                         disabled={isSyncing}
-                        onClick={() => onForceCloudDownload()}
+                        onClick={async () => {
+                          setSyncError('');
+                          const err = await onForceCloudDownload();
+                          if (err) setSyncError(err);
+                          else flashMsg('클라우드 자료를 불러왔습니다.');
+                        }}
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>클라우드에서 다시 불러오기</span>
                       </button>
                     </div>
+
+                    {syncError && (
+                      <div className="p-3 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                        {syncError}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
