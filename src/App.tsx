@@ -13,6 +13,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Save,
   Settings,
   Sun,
   Timer,
@@ -52,6 +53,7 @@ import {
   fetchAssessmentsFromCloud,
   fetchAttendanceFromCloud,
   fetchClassroomFromCloud,
+  getFriendlyAuthErrorMessage,
   makeAttendanceRecordId,
   saveArchiveToCloud,
   saveAssessmentUnitToCloud,
@@ -290,6 +292,17 @@ export default function App() {
               );
             });
           }
+          const cloudAttIds = new Set(cloudAttendance.map((r) => r.id));
+          const localOnlyAtt = attendanceRecords.filter(
+            (r) => !cloudAttIds.has(r.id)
+          );
+          if (localOnlyAtt.length > 0) {
+            await Promise.all(
+              localOnlyAtt.map((r) =>
+                saveAttendanceRecordToCloud(firebaseUser.uid, r)
+              )
+            );
+          }
           if (cloudAttendance.length > 0) {
             setAttendanceRecords((prev) => {
               const map = new Map<string, AttendanceRecord>();
@@ -299,6 +312,18 @@ export default function App() {
                 b.date.localeCompare(a.date)
               );
             });
+          }
+
+          const cloudAssessIds = new Set(cloudAssessments.map((u) => u.id));
+          const localOnlyAssess = assessments.filter(
+            (u) => !cloudAssessIds.has(u.id)
+          );
+          if (localOnlyAssess.length > 0) {
+            await Promise.all(
+              localOnlyAssess.map((u) =>
+                saveAssessmentUnitToCloud(firebaseUser.uid, u)
+              )
+            );
           }
           if (cloudAssessments.length > 0) {
             setAssessments((prev) => {
@@ -741,9 +766,8 @@ export default function App() {
     });
   };
 
-  const handleArchiveAndReset = async (scope: 'current' | 'all') => {
+  const buildArchivesForTabs = (tabsToArchive: ClassroomData['tabs']) => {
     const today = getTodayDateString();
-    const tabsToArchive = scope === 'all' ? data.tabs : [currentTab];
     const newArchives: DailyArchive[] = [];
 
     for (const tab of tabsToArchive) {
@@ -785,6 +809,12 @@ export default function App() {
       });
     }
 
+    return newArchives;
+  };
+
+  const handleSaveSnapshotOnly = async () => {
+    const newArchives = buildArchivesForTabs(data.tabs);
+
     setArchives((prev) => {
       const map = new Map<string, DailyArchive>();
       for (const item of prev) map.set(item.id, item);
@@ -794,12 +824,35 @@ export default function App() {
       );
     });
 
-    if (user) {
-      Promise.all(newArchives.map((a) => saveArchiveToCloud(user.uid, a))).catch(
-        (err) => console.error('Cloud archive failed:', err)
-      );
+    try {
+      localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify(data));
+      localStorage.setItem(STORAGE_KEY_ATTENDANCE, JSON.stringify(attendanceRecords));
+      localStorage.setItem(STORAGE_KEY_ASSESSMENTS, JSON.stringify(assessments));
+    } catch {
+      // Ignore quota exceeded
     }
 
+    if (user) {
+      setIsSyncing(true);
+      try {
+        await Promise.all([
+          saveClassroomToCloud(user.uid, data),
+          ...newArchives.map((a) => saveArchiveToCloud(user.uid, a)),
+        ]);
+        showToast('현재 기록이 기기와 클라우드에 모두 저장되었습니다.');
+      } catch (err) {
+        console.error('Manual cloud save failed:', err);
+        showToast('이 기기에 저장되었습니다. (클라우드 동기화는 실패했습니다)');
+      } finally {
+        setIsSyncing(false);
+      }
+      return;
+    }
+
+    showToast('오늘의 학급 체크 기록이 안전하게 저장되었습니다.');
+  };
+
+  const handleResetOnly = (scope: 'current' | 'all') => {
     setData((prev) => {
       if (scope === 'all') {
         return { ...prev, activeState: {} };
@@ -814,9 +867,134 @@ export default function App() {
     setResetConfirmOpen(false);
     showToast(
       scope === 'all'
-        ? '전체 탭 기록이 저장되고 초기화되었습니다.'
-        : `"${currentTab.title}" 기록이 저장되고 초기화되었습니다.`
+        ? '모든 탭의 체크 표시가 초기화되었습니다.'
+        : `"${currentTab.title}" 체크 표시가 초기화되었습니다.`
     );
+  };
+
+  const handleForceCloudUpload = async () => {
+    if (!user) return;
+    setIsSyncing(true);
+    try {
+      await Promise.all([
+        saveClassroomToCloud(user.uid, data),
+        ...archives.map((a) => saveArchiveToCloud(user.uid, a)),
+        ...attendanceRecords.map((r) => saveAttendanceRecordToCloud(user.uid, r)),
+        ...assessments.map((u) => saveAssessmentUnitToCloud(user.uid, u)),
+      ]);
+      showToast('현재 기기의 모든 학급·출석부·평가 자료를 클라우드에 올렸습니다.');
+    } catch (err) {
+      console.error('Force cloud upload error:', err);
+      showToast('클라우드 업로드 중 오류가 발생했습니다.');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleForceCloudDownload = async () => {
+    if (!user) return;
+    setIsSyncing(true);
+    try {
+      const [
+        cloudClassroom,
+        cloudArchives,
+        cloudAttendance,
+        cloudAssessments,
+      ] = await Promise.all([
+        fetchClassroomFromCloud(user.uid),
+        fetchArchivesFromCloud(user.uid),
+        fetchAttendanceFromCloud(user.uid),
+        fetchAssessmentsFromCloud(user.uid),
+      ]);
+      if (cloudClassroom) setData(cloudClassroom);
+      if (cloudArchives.length > 0) setArchives(cloudArchives);
+      setAttendanceRecords(cloudAttendance);
+      setAssessments(cloudAssessments);
+      showToast('클라우드에 저장된 최신 자료를 불러왔습니다.');
+    } catch (err) {
+      console.error('Force cloud download error:', err);
+      showToast('클라우드에서 자료를 불러오지 못했습니다.');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleExportBackupJson = () => {
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      data,
+      archives,
+      attendanceRecords,
+      assessments,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${data.className}_학급전체백업_${getTodayDateString()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast('전체 백업 파일(.json)이 다운로드되었습니다.');
+  };
+
+  const handleImportBackupJson = async (file: File): Promise<string | null> => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        data?: ClassroomData;
+        archives?: DailyArchive[];
+        attendanceRecords?: AttendanceRecord[];
+        assessments?: AssessmentUnit[];
+      };
+      if (
+        !parsed ||
+        !parsed.data ||
+        !Array.isArray(parsed.data.students) ||
+        !Array.isArray(parsed.data.tabs)
+      ) {
+        return '올바른 클래스보드 백업 파일(.json)이 아닙니다.';
+      }
+      setData(parsed.data);
+      if (Array.isArray(parsed.archives)) setArchives(parsed.archives);
+      if (Array.isArray(parsed.attendanceRecords)) {
+        setAttendanceRecords(parsed.attendanceRecords);
+      }
+      if (Array.isArray(parsed.assessments)) setAssessments(parsed.assessments);
+
+      if (user) {
+        setIsSyncing(true);
+        try {
+          await Promise.all([
+            saveClassroomToCloud(user.uid, parsed.data),
+            ...(Array.isArray(parsed.archives)
+              ? parsed.archives.map((a) => saveArchiveToCloud(user.uid, a))
+              : []),
+            ...(Array.isArray(parsed.attendanceRecords)
+              ? parsed.attendanceRecords.map((r) =>
+                  saveAttendanceRecordToCloud(user.uid, r)
+                )
+              : []),
+            ...(Array.isArray(parsed.assessments)
+              ? parsed.assessments.map((u) =>
+                  saveAssessmentUnitToCloud(user.uid, u)
+                )
+              : []),
+          ]);
+        } finally {
+          setIsSyncing(false);
+        }
+      }
+
+      showToast('백업 파일에서 학급·출석부·평가 자료를 모두 복원했습니다.');
+      return null;
+    } catch {
+      return '백업 파일을 읽는 중 오류가 발생했습니다.';
+    }
   };
 
   const visibleStudents = useMemo(() => {
@@ -1407,21 +1585,32 @@ export default function App() {
           </button>
         </div>
 
-        {/* Right: Archive & Reset */}
-        <button
-          type="button"
-          onClick={() => requireTeacherUnlock(() => setResetConfirmOpen(true))}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-950 dark:bg-amber-100 hover:bg-amber-900 dark:hover:bg-white text-white dark:text-amber-950 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
-        >
-          {!teacherUnlocked && <Lock className="w-3.5 h-3.5 opacity-75" />}
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>저장·초기화</span>
-        </button>
+        {/* Right: Separate Save & Reset Buttons */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleSaveSnapshotOnly}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>저장</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => requireTeacherUnlock(() => setResetConfirmOpen(true))}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-950 dark:bg-amber-100 hover:bg-amber-900 dark:hover:bg-white text-white dark:text-amber-950 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+          >
+            {!teacherUnlocked && <Lock className="w-3.5 h-3.5 opacity-75" />}
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>초기화</span>
+          </button>
+        </div>
       </footer>
 
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs md:text-sm font-semibold shadow-lg">
+        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs md:text-sm font-semibold shadow-lg">
           {toastMessage}
         </div>
       )}
@@ -1465,14 +1654,21 @@ export default function App() {
           try {
             await signInTeacherWithGoogle();
             showToast('Google 계정으로 클라우드 동기화가 연결되었습니다.');
-          } catch {
-            showToast('Google 로그인을 완료하지 못했습니다.');
+            return null;
+          } catch (err) {
+            const friendly = getFriendlyAuthErrorMessage(err);
+            showToast(friendly);
+            return friendly;
           }
         }}
         onGoogleSignOut={async () => {
           await signOutTeacher();
           showToast('클라우드 연결이 해제되었습니다.');
         }}
+        onForceCloudUpload={handleForceCloudUpload}
+        onForceCloudDownload={handleForceCloudDownload}
+        onExportBackupJson={handleExportBackupJson}
+        onImportBackupJson={handleImportBackupJson}
         onClose={() => setSettingsOpen(false)}
       />
 
@@ -1494,30 +1690,30 @@ export default function App() {
         onClose={() => setTimerOpen(false)}
       />
 
-      {/* Reset & Archive Confirmation Modal */}
+      {/* Reset Confirmation Modal */}
       {resetConfirmOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-2xl">
             <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 mb-2">
-              오늘 기록 저장 후 초기화
+              체크 표시 초기화
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400 mb-5 leading-relaxed">
-              오늘({todayFormatted})의 체크 결과를 리포트 기록으로 안전하게 저장한 뒤, 내일을 위해 화면을 미완료 상태로 초기화합니다.
+              이미 저장된 누적 기록·출석부·평가는 그대로 유지되며, 화면의 체크 표시만 미완료 상태로 되돌립니다.
             </p>
             <div className="flex flex-col gap-2.5">
               <button
                 type="button"
-                onClick={() => handleArchiveAndReset('current')}
+                onClick={() => handleResetOnly('current')}
                 className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold transition-colors"
               >
-                현재 탭(&quot;{currentTab.title}&quot;)만 저장 후 초기화
+                현재 탭(&quot;{currentTab.title}&quot;)만 초기화
               </button>
               <button
                 type="button"
-                onClick={() => handleArchiveAndReset('all')}
+                onClick={() => handleResetOnly('all')}
                 className="w-full py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-900 text-sm font-bold transition-colors"
               >
-                모든 탭({data.tabs.length}개) 일괄 저장 후 초기화
+                모든 탭({data.tabs.length}개) 일괄 초기화
               </button>
               <button
                 type="button"

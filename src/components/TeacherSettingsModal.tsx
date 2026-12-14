@@ -33,8 +33,12 @@ interface TeacherSettingsModalProps {
   isSyncing: boolean;
   initialSection?: 'general' | 'roster' | 'tabs';
   onUpdateData: (updater: (prev: ClassroomData) => ClassroomData) => void;
-  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignIn: () => Promise<string | null>;
   onGoogleSignOut: () => Promise<void>;
+  onForceCloudUpload: () => Promise<void>;
+  onForceCloudDownload: () => Promise<void>;
+  onExportBackupJson: () => void;
+  onImportBackupJson: (file: File) => Promise<string | null>;
   onClose: () => void;
 }
 
@@ -55,6 +59,10 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
   onUpdateData,
   onGoogleSignIn,
   onGoogleSignOut,
+  onForceCloudUpload,
+  onForceCloudDownload,
+  onExportBackupJson,
+  onImportBackupJson,
   onClose,
 }) => {
   const [section, setSection] = useState<'general' | 'roster' | 'tabs'>(
@@ -69,12 +77,16 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
   const [noticeInput, setNoticeInput] = useState(data.noticeText);
   const [pinInput, setPinInput] = useState(data.pinCode);
   const [savedMsg, setSavedMsg] = useState('');
+  const [authConnecting, setAuthConnecting] = useState(false);
+  const [authError, setAuthError] = useState('');
 
   // Excel & Bulk Roster states
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [excelFileName, setExcelFileName] = useState('');
   const [excelPreview, setExcelPreview] = useState<Student[]>([]);
   const [excelError, setExcelError] = useState('');
+  const [backupError, setBackupError] = useState('');
 
   const [bulkText, setBulkText] = useState('');
   const [newStuNum, setNewStuNum] = useState(
@@ -100,6 +112,9 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
       setExcelPreview([]);
       setExcelFileName('');
       setExcelError('');
+      setBackupError('');
+      setAuthError('');
+      setAuthConnecting(false);
     }
   }, [open, initialSection, data.className, data.noticeText, data.pinCode]);
 
@@ -472,39 +487,130 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
                 </p>
 
                 {user ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Cloud className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {user.displayName || '교사 계정'} ({user.email})
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {isSyncing
-                            ? '클라우드와 동기화 중...'
-                            : '클라우드 자동 동기화 활성화됨'}
-                        </p>
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Cloud className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {user.displayName || '교사 계정'} ({user.email})
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {isSyncing
+                              ? '클라우드와 동기화 중...'
+                              : '클라우드 자동 동기화 활성화됨'}
+                          </p>
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => onGoogleSignOut()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>연결 해제</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onGoogleSignOut()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>연결 해제</span>
-                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isSyncing}
+                        onClick={() => onForceCloudUpload()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition-colors"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>현재 화면 클라우드에 올리기</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSyncing}
+                        onClick={() => onForceCloudDownload()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>클라우드에서 다시 불러오기</span>
+                      </button>
+                    </div>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => onGoogleSignIn()}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors"
-                  >
-                    <CloudOff className="w-4 h-4 text-slate-500" />
-                    <span>Google 계정으로 클라우드 동기화 연결</span>
-                  </button>
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      disabled={authConnecting}
+                      onClick={async () => {
+                        setAuthError('');
+                        setAuthConnecting(true);
+                        try {
+                          const errMsg = await onGoogleSignIn();
+                          if (errMsg) {
+                            setAuthError(errMsg);
+                          }
+                        } finally {
+                          setAuthConnecting(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60 text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors"
+                    >
+                      <CloudOff className="w-4 h-4 text-slate-500" />
+                      <span>
+                        {authConnecting
+                          ? 'Google 로그인 창 여는 중...'
+                          : 'Google 계정으로 클라우드 동기화 연결'}
+                      </span>
+                    </button>
+
+                    {authError && (
+                      <div className="p-3 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                        {authError}
+                      </div>
+                    )}
+                  </div>
                 )}
+
+                <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    파일로 직접 백업하거나 다른 컴퓨터로 옮길 수도 있습니다.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={backupInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setBackupError('');
+                        const err = await onImportBackupJson(file);
+                        if (err) setBackupError(err);
+                        else flashMsg('백업 파일에서 데이터를 복원했습니다.');
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={onExportBackupJson}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>백업 파일 저장(.json)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => backupInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>백업 파일 불러오기</span>
+                    </button>
+                  </div>
+                  {backupError && (
+                    <p className="w-full text-xs font-semibold text-rose-600 dark:text-rose-400">
+                      {backupError}
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
           )}

@@ -114,8 +114,40 @@ export async function testConnection(): Promise<boolean> {
 }
 
 export async function signInTeacherWithGoogle(): Promise<User> {
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
+}
+
+export function getFriendlyAuthErrorMessage(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  const host =
+    typeof window !== 'undefined' ? window.location.hostname : '';
+
+  if (code === 'auth/unauthorized-domain') {
+    return `현재 접속 주소(${host})가 Firebase 승인 도메인에 등록되지 않았습니다. Firebase Console → Authentication → Settings → 승인된 도메인에 "${host}"를 추가해 주세요.`;
+  }
+  if (code === 'auth/popup-blocked') {
+    return '브라우저에서 Google 로그인 팝업 창이 차단되었습니다. 주소창 오른쪽 팝업 차단 아이콘에서 허용으로 변경 후 다시 눌러 주세요.';
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request'
+  ) {
+    return '로그인 팝업 창이 열리자마자 닫혔습니다. 팝업 차단을 해제하거나, 미리보기 화면 대신 새 브라우저 탭에서 열어 다시 시도해 주세요.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Firebase Console → Authentication → Sign-in method에서 Google 로그인이 활성화되어 있는지 확인해 주세요.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return '네트워크 연결 상태를 확인한 뒤 다시 시도해 주세요.';
+  }
+
+  const msg = err instanceof Error ? err.message : String(err);
+  return `Google 로그인을 완료하지 못했습니다.${code ? ` (${code})` : msg ? ` (${msg})` : ''}`;
 }
 
 export async function signOutTeacher(): Promise<void> {
